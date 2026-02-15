@@ -8,10 +8,8 @@ from backend.apps.products.models import Category, Product
 User = get_user_model()
 
 
-def create_verified_user(
-    email="merge@test.com", password="password123", username="merger"
-):
-    user = User.objects.create_user(username=username, email=email, password=password)
+def create_verified_user(email="merge@test.com", password="password123"):
+    user = User.objects.create_user(email=email, password=password)
     EmailAddress.objects.create(user=user, email=email, primary=True, verified=True)
     return user
 

@@ -1,7 +1,6 @@
 import re
 
 import pytest
-from django.conf import settings
 from django.core import mail
 from django.test.utils import override_settings
 from playwright.sync_api import Page, expect
@@ -10,15 +9,16 @@ from backend.apps.orders.models import Order
 from backend.apps.orders.signing import sign_order_id
 from backend.tests.e2e.utils import create_product, create_verified_user
 
-settings.ALLOWED_HOSTS.append("testserver")
+LOGIN_URL = "/accounts/login/"
+LOGOUT_URL = "/accounts/logout/"
+CONFIRM_URL_GLOB = "**/accounts/login/code/confirm/**"
 
 
 def _extract_login_code_from_outbox() -> str:
     """
     Extract the login code from the latest allauth email.
 
-    This is intentionally flexible: it searches subject+body for a
-    6-character alphanumeric code (allauth may use letters and digits).
+    We look for a 6-character alphanumeric token in subject+body.
     Adjust regex if your allauth code length differs.
     """
     assert mail.outbox, "No email was sent (mail.outbox is empty)."
@@ -26,81 +26,92 @@ def _extract_login_code_from_outbox() -> str:
     msg = mail.outbox[-1]
     haystack = f"{msg.subject}\n{msg.body}"
 
-    m = re.search(r"\b([A-Za-z0-9]{6})\b", haystack)
-    assert m, f"Could not find a 6-character login code in email:\n\n{haystack}"
-    return m.group(1)
+    match = re.search(r"\b([A-Za-z0-9]{6})\b", haystack)
+    assert match, f"Could not find a 6-character login code in email:\n\n{haystack}"
+    return match.group(1)
+
+
+def _submit_first_form(page: Page) -> None:
+    page.locator("form button[type='submit'], form input[type='submit']").first.click()
+
+
+def _login_by_code(page: Page, *, base_url: str, email: str) -> None:
+    # 1) Request code
+    page.goto(f"{base_url}{LOGIN_URL}")
+    page.wait_for_selector("input[name='login']")
+    page.fill("input[name='login']", email)
+    _submit_first_form(page)
+
+    # 2) Confirm code
+    page.wait_for_url(CONFIRM_URL_GLOB)
+    code = _extract_login_code_from_outbox()
+    page.wait_for_selector("input[name='code']")
+    page.fill("input[name='code']", code)
+    _submit_first_form(page)
+
+    # Let redirects + session settle
+    page.wait_for_load_state("networkidle")
+
+
+def _logout(page: Page, *, base_url: str) -> None:
+    """
+    Reliable logout for allauth when ACCOUNT_LOGOUT_ON_GET = False.
+
+    This navigates to logout page and submits the logout form (POST).
+    """
+    page.goto(f"{base_url}{LOGOUT_URL}")
+    _submit_first_form(page)
+    page.wait_for_load_state("networkidle")
 
 
 @pytest.mark.django_db
 @override_settings(
+    ALLOWED_HOSTS=["testserver", "localhost", "127.0.0.1"],
     ACCOUNT_LOGIN_METHODS={"email"},
     ACCOUNT_EMAIL_VERIFICATION="none",
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
 )
 def test_cart_session_persistence_across_auth(page: Page, live_server):
     product = create_product()
-    create_verified_user(email="merge@test.com", password=None, username="merger")
+    create_verified_user(email="merge@test.com", password=None)
 
-    # 1) Guest adds item
+    # Guest adds item
     page.goto(f"{live_server.url}{product.get_absolute_url()}")
     page.locator("button:has-text('Add to cart')").click()
     expect(page.get_by_test_id("cart-count")).to_have_text("1")
 
-    # 2) Start passwordless login
-    page.goto(f"{live_server.url}/accounts/login/")
-    page.wait_for_selector("input[name='login']")
-    page.fill("input[name='login']", "merge@test.com")
-    page.locator("form button[type='submit']").click()
+    # Login (passwordless code)
+    _login_by_code(page, base_url=live_server.url, email="merge@test.com")
 
-    # 3) Allauth should redirect to code-confirm screen
-    page.wait_for_url("**/accounts/login/code/confirm/**")
-
-    # 4) Pull code from locmem outbox + confirm
-    code = _extract_login_code_from_outbox()
-    page.wait_for_selector("input[name='code']")
-    page.fill("input[name='code']", code)
-    page.get_by_role("button", name="Confirm").click()
-
-    # 5) Now logged in, cart should still be there
+    # Cart should still be there after auth
     page.goto(f"{live_server.url}/")
     expect(page.get_by_test_id("cart-count")).to_have_text("1")
 
-    # 6) Logout (your UI-driven flow)
-    page.locator('button[aria-label="Account"]').click()
-    page.locator('button:has-text("Sign out")').click()
+    # Logout (stable: POST logout)
+    _logout(page, base_url=live_server.url)
 
-    # 7) Back home as guest - cart badge should be hidden/empty
+    # Back home as guest — cart badge should be hidden/empty
     page.goto(f"{live_server.url}/")
     expect(page.get_by_test_id("cart-count")).to_be_hidden()
 
 
 @pytest.mark.django_db
 @override_settings(
+    ALLOWED_HOSTS=["testserver", "localhost", "127.0.0.1"],
     ACCOUNT_EMAIL_VERIFICATION="none",
     EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
 )
 def test_security_order_isolation(page: Page, live_server):
-    user_a = create_verified_user(email="a@test.com", password=None, username="usera")
+    user_a = create_verified_user(email="a@test.com", password=None)
     order_a = Order.objects.create(user=user_a, email="a@test.com", status="paid")
 
     token = sign_order_id(order_a.id)
-    # Correct route: /orders/order/receipt/
     guest_link = f"{live_server.url}/orders/order/receipt/{token}/"
 
-    create_verified_user(email="b@test.com", password=None, username="userb")
+    create_verified_user(email="b@test.com", password=None)
 
     # Login as user B (passwordless)
-    page.goto(f"{live_server.url}/accounts/login/")
-    page.wait_for_selector("input[name='login']")
-    page.fill("input[name='login']", "b@test.com")
-    page.locator("form button[type='submit']").click()
-
-    page.wait_for_url("**/accounts/login/code/confirm/**")
-
-    code = _extract_login_code_from_outbox()
-    page.wait_for_selector("input[name='code']")
-    page.fill("input[name='code']", code)
-    page.get_by_role("button", name="Confirm").click()
+    _login_by_code(page, base_url=live_server.url, email="b@test.com")
 
     # User B should not access User A receipt
     response = page.goto(guest_link)

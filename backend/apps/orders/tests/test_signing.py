@@ -27,24 +27,25 @@ class TestGuestSecurity:
 
         assert response.status_code == 404
 
-    def test_auth_user_cannot_see_other_user_via_guest_link(
-        self, client, django_user_model
-    ):
-        """
-        Security: User A creates order. User B gets the link. User B should NOT see it.
-        """
-        user_a = django_user_model.objects.create_user(username="UserA", password="pw")
-        user_b = django_user_model.objects.create_user(username="UserB", password="pw")
 
-        # Order belongs to A
-        order = Order.objects.create(user=user_a, status=Order.Status.PAID)
-        token = sign_order_id(order.id)
+def test_auth_user_cannot_see_other_user_via_guest_link(client, django_user_model):
+    """
+    Security: User A creates order. User B gets the link. User B should NOT see it.
+    """
+    user_a = django_user_model.objects.create_user(email="a@test.com", password="pw")
+    user_b = django_user_model.objects.create_user(email="b@test.com", password="pw")
 
-        # Login as B
-        client.force_login(user_b)
+    # Order belongs to A
+    order = Order.objects.create(
+        user=user_a, status=Order.Status.PAID, email="a@test.com"
+    )
+    token = sign_order_id(order.id)
 
-        url = reverse("guest_order_success", args=[token])
-        response = client.get(url)
+    # Login as B
+    client.force_login(user_b)
 
-        # Should be 404 (Hidden)
-        assert response.status_code == 404
+    url = reverse("guest_order_success", args=[token])
+    response = client.get(url)
+
+    # Should be 404 (Hidden)
+    assert response.status_code == 404
