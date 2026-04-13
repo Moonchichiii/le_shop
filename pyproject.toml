@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=82.0.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "le-shop"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
-  "django>=5.1",
+  "django>=6.0.4",
   "python-decouple",
   "djangorestframework",    
   "django-filter",
@@ -20,7 +20,7 @@ dependencies = [
   "psycopg",
   "gunicorn",
   "django-unfold",
-  "PyJWT>=2.8",
+  "PyJWT>=2.12.1",
   "whitenoise",
 ]
 
